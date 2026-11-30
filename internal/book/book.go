@@ -495,7 +495,7 @@ type rawMoveRec struct {
 	vmove      int
 	score      int
 	winRate    float64
-	draw, lost int64
+	draw, lost int
 	// mir 行来源坐标系：false=原局面键命中（着法按原坐标系存储），
 	// true=镜像局面键命中（着法按镜像坐标系存储，解码需列翻转还原）。
 	// 键与着法坐标系必然一致——跨域解码的坐标判据必失败，故形态域
@@ -551,8 +551,8 @@ func (b *Book) Query(hash int64, bd Board, redGo bool) (QueryResult, error) {
 			Move:    move,
 			Score:   r.score,
 			WinRate: r.winRate,
-			Draw:    int(r.draw),
-			Lost:    int(r.lost),
+			Draw:    r.draw,
+			Lost:    r.lost,
 		}
 		if r.mir {
 			mirMoves = append(mirMoves, rec)
@@ -625,13 +625,13 @@ func (b *Book) rawQuery(hash int64, mir bool) []rawMoveRec {
 			continue // 行级容错：脏行（存储类异常）跳过
 		}
 		vm, ok := scanInt(vals[0])
-		if !ok {
-			continue // vmove 非整数：整行不可解码
+		if !ok || vm < 0 || vm > 0xffff {
+			continue // vmove 非整数或域外（位义=16 位两字节编码，见 swapVmove）：整行不可解码
 		}
 		rec := rawMoveRec{vmove: int(vm), mir: mir}
 		if b.idxScore >= 0 {
 			if n, ok2 := scanInt(vals[b.idxScore]); ok2 {
-				rec.score = int(n)
+				rec.score = int(clampToInt32(n))
 			}
 		}
 		if b.idxWin >= 0 {
@@ -641,12 +641,12 @@ func (b *Book) rawQuery(hash int64, mir bool) []rawMoveRec {
 		}
 		if b.idxDraw >= 0 {
 			if n, ok2 := scanInt(vals[b.idxDraw]); ok2 {
-				rec.draw = n
+				rec.draw = clampToInt32(n)
 			}
 		}
 		if b.idxLost >= 0 {
 			if n, ok2 := scanInt(vals[b.idxLost]); ok2 {
-				rec.lost = n
+				rec.lost = clampToInt32(n)
 			}
 		}
 		raws = append(raws, rec)
@@ -655,6 +655,20 @@ func (b *Book) rawQuery(hash int64, mir bool) []rawMoveRec {
 		return nil
 	}
 	return raws
+}
+
+// clampToInt32 把任意 int64 饱和钳制进 int 域：开局库计数列（vscore/vdraw/
+// vlost）正常量级远小于 2^31，脏数据超界时按饱和截断处理（排序语义不受
+// 影响，消费端不因收窄翻号）——64 位平台上 int 即 int64，此处是恒等透传；
+// 32 位平台上防 int64→int 静默截断翻号（CodeQL incorrect-conversion）。
+func clampToInt32(n int64) int {
+	switch {
+	case n < math.MinInt32:
+		return math.MinInt32
+	case n > math.MaxInt32:
+		return math.MaxInt32
+	}
+	return int(n)
 }
 
 // scanInt 宽容取整：INTEGER 直取、整数 REAL 转换、十进制文本解析——第三方

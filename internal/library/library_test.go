@@ -390,13 +390,16 @@ func TestBookNameCaseInsensitive(t *testing.T) {
 	}
 }
 
-// TestUnzipObkOnlyAndBudget 解压收紧回归（2026-11-14 红队第二轮）：非 .obk
-// 条目不再落盘；条目数超上限报错（解压炸弹/海量条目防护）。
-func TestUnzipObkOnlyAndBudget(t *testing.T) {
+// TestUnzipObkEntryBudget 条目数超限报错（2026-11-14 红队第二轮：解压炸弹/
+// 海量条目防护）。⚠不得在此 zip 里混放"应照常解出"的正例：unzip 在超限处
+// 立即返回，报错前哪些条目已落盘取决于 zip 内条目顺序——而 makeZip 按无序
+// map 造包，正例条目排在第 33 位就解不出来（CI flaky 实录：7878e44 的
+// go workflow 因此挂过一次）。断言限定在"报错文本 + 垃圾条目不落盘"。
+func TestUnzipObkEntryBudget(t *testing.T) {
 	dir := t.TempDir()
 	zipPath := filepath.Join(dir, "lib.obk.zip")
 	entries := map[string][]byte{
-		"real.obk":   []byte("real-content"),
+		"decoy.obk":  []byte("in-zip-only"), // 第 33 条 .obk，触发超限；不断言其落盘
 		"readme.txt": []byte("should-not-land"),
 		"other.db":   []byte("should-not-land"),
 	}
@@ -414,7 +417,28 @@ func TestUnzipObkOnlyAndBudget(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "other.db")); err == nil {
 		t.Fatal("非 .obk 条目不应落盘")
 	}
+}
+
+// TestUnzipObkExtractsRealEntry 正例独立成测（与超限测试拆开的理由见其注释）：
+// 不触上限的 zip 里 .obk 条目照常解出、非 .obk 条目不落盘——条目顺序无关。
+func TestUnzipObkExtractsRealEntry(t *testing.T) {
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "lib.obk.zip")
+	makeZip(t, zipPath, map[string][]byte{
+		"real.obk":   []byte("real-content"),
+		"readme.txt": []byte("should-not-land"),
+		"other.db":   []byte("should-not-land"),
+	})
+	if err := unzip(zipPath, dir); err != nil {
+		t.Fatalf("上限内 zip 应解压成功: %v", err)
+	}
 	if _, err := os.Stat(filepath.Join(dir, "real.obk")); err != nil {
 		t.Fatalf("真库条目应照常解出: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "readme.txt")); err == nil {
+		t.Fatal("非 .obk 条目不应落盘")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "other.db")); err == nil {
+		t.Fatal("非 .obk 条目不应落盘")
 	}
 }
